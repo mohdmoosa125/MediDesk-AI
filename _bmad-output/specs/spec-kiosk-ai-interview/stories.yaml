@@ -1,0 +1,60 @@
+- id: "1"
+  title: Guardrailed AI interviewer backend with interview turns and fallbacks
+  description: >-
+    CAP-3, CAP-4, CAP-9 backend: store AI follow-up turns, generate the next question via the
+    provider adapters (mock + Claude) under interview-guardrails.md, with fixed-question
+    fallbacks and audit.
+  invoke_dev_with: >-
+    New migration for interview_turns and clinics.kiosk_interview_enabled / interview
+    followup cap. New prompt version for the interviewer. Mock interviewer must be
+    deterministic for tests. No patient text in logs or audit.
+- id: "2"
+  title: Kiosk conversation screen with spoken questions and voice/touch switching
+  description: >-
+    CAP-1, CAP-2 frontend: the kiosk interview UI that shows and speaks each question,
+    accepts confirmed voice or typed answers, switches mode, and repeats questions.
+  invoke_dev_with: >-
+    Build on IntakeFlow chat view and VoiceInput; browser speechSynthesis behind a small
+    TTS interface; 48 px targets, lang attributes, no browser storage.
+- id: "3"
+  title: Facility test catalogue with four-eyes approval
+  description: >-
+    CAP-8 catalogue part: admin maintains test entries, a second admin approves, placeholder
+    list seeded for the demo.
+- id: "4"
+  title: Report from the conversation with catalogue-only test suggestions
+  description: >-
+    CAP-5, CAP-6: include follow-up turns in the draft payload and provenance, add validated
+    suggested_tests, extend the AI quality suite.
+- id: "5"
+  title: Printed patient sheet and kiosk auto-print
+  description: >-
+    CAP-7, CAP-8 switch: the unapproved patient-sheet PDF per printed-sheet.md, automatic
+    print at the end of the kiosk interview, staff reprint, printed-copy record.
+- id: "6"
+  title: End-to-end verification and documentation
+  description: >-
+    Success signal demo end to end (voice + touch, AI on and forced off), full suites, live
+    and browser checks, WORKING.md / CLAUDE.md / deployment kiosk printing guide.
+  done_checkpoint: true
+- id: "7"
+  title: Interview housekeeping (bounded AI threads, run-ability feedback, sheet-token purge)
+  description: >-
+    Deferred items from stories 1 and 5: shared bounded executor for provider timeouts,
+    kiosk_interview_status on GET /facility + system status + facility card warning,
+    housekeeping purge of unclaimed expired sheet tokens.
+- id: "8"
+  title: Deterministic safety rules on free-text and kiosk follow-up answers
+  description: >-
+    Deferred safety gap: mentions_any rule op (question id or reserved free_text), alerts from
+    follow-up answers (migration 0010 trigger_interview_answer_id), kiosk instructions, Alert
+    Station + sheet display, rule editor, placeholder sample rule. No negation suppression.
+  done_checkpoint: true
+- id: "9"
+  title: Bilingual patient chatbot (Hindi + English together, language switch mid-chat)
+  description: >-
+    Owner direction 2026-11-25: every question, option and UI string on patient screens shown in
+    the primary language plus the other (en/hi); AI follow-ups carry a guarded translation
+    (prompt kiosk-interview-v2, migration 0012 interview_turns.translation); visible language
+    switch mid-chat using POST /intake/language; TTS speaks the primary language only.
+  done_checkpoint: true

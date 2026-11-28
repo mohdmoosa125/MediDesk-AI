@@ -1,0 +1,154 @@
+# MediDesk AI — Caddy configuration (TLS, static web app, same-origin API proxy).
+#
+# Values come from the environment of the "web" container (deploy/.env.production):
+#   MEDIDESK_SITE_ADDRESSES   names/IPs staff and patients use, comma-separated,
+#                             e.g. "opd.hospital.lan, 10.20.0.15"
+#   MEDIDESK_TLS_MODE         internal (default) | files | acme-dns
+#   MEDIDESK_HTTPS_REDIRECT_PORT  empty when HTTPS is on 443; ":8443" if published elsewhere
+# Edit this file only if you know Caddy; then reload with
+#   docker compose ... exec web caddy reload --config /etc/caddy/Caddyfile
+# Caddy runs unprivileged on 8080/8443 inside the container; compose maps 80/443 to them.
+{
+	http_port 8080
+	https_port 8443
+	# We write our own HTTP->HTTPS redirect below (Caddy's would point at the inner port).
+	auto_https disable_redirects
+	# Never try to modify the container's trust store; staff devices get the CA by hand.
+	skip_install_trust
+	# Devices that open the server by IP address send no TLS server name (SNI); they get
+	# the certificate for this name/IP (one of MEDIDESK_SITE_ADDRESSES).
+	default_sni {$MEDIDESK_DEFAULT_SNI:localhost}
+	admin 127.0.0.1:2019
+	servers {
+		# No HTTP/3: UDP 443 is not published and some hospital firewalls drop it.
+		protocols h1 h2
+		timeouts {
+			read_header 15s
+			idle 2m
+		}
+	}
+	pki {
+		ca local {
+			name "{$MEDIDESK_CA_NAME:MediDesk Hospital Local CA}"
+		}
+	}
+}
+
+# ---------------------------------------------------------------- TLS modes
+# internal: Caddy's own CA (root valid 10 years, server certificates renewed automatically).
+# Every device must trust the root CA (see docs/deployment.md, "Install the CA").
+(tls-internal) {
+	tls internal
+}
+
+# files: a certificate from the hospital CA or a public CA, mounted at deploy/certs/.
+(tls-files) {
+	tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+}
+
+# acme-dns: a real domain with an automatic public certificate via ACME DNS-01 and
+# split-horizon DNS on the LAN. Needs the web image built with CADDY_FLAVOR=dns.
+(tls-acme-dns) {
+	tls {$MEDIDESK_ACME_EMAIL} {
+		dns {$MEDIDESK_ACME_DNS_PROVIDER:cloudflare} {env.MEDIDESK_ACME_DNS_API_TOKEN}
+		resolvers {$MEDIDESK_ACME_RESOLVERS:1.1.1.1 8.8.8.8}
+	}
+}
+
+# ---------------------------------------------------------------- shared headers
+(security_headers) {
+	header {
+		# One year; no includeSubDomains/preload (other hospital sites may still be HTTP).
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		# Microphone only for MediDesk itself (voice answers, dictation); nothing else.
+		Permissions-Policy "microphone=(self), camera=(), geolocation=(), payment=(), usb=(), display-capture=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		-Server
+		-Via
+	}
+}
+
+# Voice uploads (raw audio, max 30 s / VOICE_MAX_BYTES 4 MB) get a larger body limit.
+(body_limits) {
+	@voice path_regexp ^/api/v1/(intake/voice/[^/]+|encounters/[^/]+/voice)$
+	@not_voice not path_regexp ^/api/v1/(intake/voice/[^/]+|encounters/[^/]+/voice)$
+	request_body @voice {
+		max_size 8MB
+	}
+	request_body @not_voice {
+		max_size 2MB
+	}
+}
+
+# Access log without query strings, intake codes (/i/<code>) or credential headers.
+(access_log) {
+	log {
+		output stdout
+		format filter {
+			request>uri regexp "^(/i/)[^/?]*|\?.*$" "${1}[redacted]"
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>X-Intake-Token delete
+			request>headers>Referer delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+}
+
+# ---------------------------------------------------------------- container health
+# Loopback only (not published); used by the image's HEALTHCHECK. Not logged.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond "ok" 200
+}
+
+# ---------------------------------------------------------------- HTTP -> HTTPS
+http:// {
+	import security_headers
+	redir https://{host}{$MEDIDESK_HTTPS_REDIRECT_PORT}{uri} 308
+}
+
+# ---------------------------------------------------------------- the app
+{$MEDIDESK_SITE_ADDRESSES} {
+	import tls-{$MEDIDESK_TLS_MODE:internal}
+	import security_headers
+	import access_log
+	encode zstd gzip
+
+	# API: same origin, proxied to the FastAPI container. The API sets its own
+	# no-store / frame / nosniff headers. No CSP here: PDFs open directly from /api.
+	handle /api/* {
+		import body_limits
+		reverse_proxy {$MEDIDESK_API_UPSTREAM:api:8000} {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 120s
+			}
+		}
+	}
+
+	# Static single-page app.
+	handle {
+		root * /srv
+		header {
+			# The built app uses only same-origin scripts/styles; QR codes are data: images;
+			# recorded audio may be played back from blob: URLs.
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+			X-Frame-Options "DENY"
+		}
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@not_assets not path /assets/*
+		header @not_assets Cache-Control "no-cache"
+		# Client-side routes (/kiosk, /i/<code>, /review/...) all load index.html.
+		@spa {
+			not path /assets/*
+			not file
+		}
+		rewrite @spa /index.html
+		file_server
+	}
+}

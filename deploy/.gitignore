@@ -1,0 +1,13 @@
+# Real configuration and everything the running system writes. Never commit these.
+.env.production
+.env.production.bak-*
+*.env
+# Re-include the template (the root .gitignore ignores ".env.*").
+!.env.production.example
+backups/
+backups-*/
+logs/
+ca-export/
+kiosk/.kiosk-profile/
+certs/*
+!certs/README.md

@@ -1,0 +1,43 @@
+{
+  "_comment": "Shared test vectors for free-text safety-rule matching (story 8). Used by backend/tests/test_free_text_rules.py and, as an identical copy, by frontend/src/features/intake/testing/freeTextVectors.json (a backend test checks both copies are equal). Synthetic text only.",
+  "normalise": [
+    ["  Chest-PAIN!!  since\tmorning. ", "chest pain since morning"],
+    ["Can’t breathe", "cant breathe"],
+    ["can't breathe", "cant breathe"],
+    ["STRASSE ß", "strasse ss"],
+    ["ज़", "ज"],
+    ["ज़", "ज"],
+    ["ख़ून", "खून"],
+    ["ख़ून", "खून"],
+    ["साँस", "सांस"],
+    ["सांस", "सांस"],
+    ["सी‌ने", "सीने"],
+    ["सी‍ने", "सीने"],
+    ["a​b", "ab"],
+    ["x﻿y", "xy"],
+    ["a b c\u0085d　e", "a b c d e"],
+    ["हाँ, बेहोश हो गया था।", "हां बेहोश हो गया था"],
+    ["", ""]
+  ],
+  "match": [
+    ["I have chest pain since morning", ["chest pain"], true],
+    ["no chest pain", ["chest pain"], true],
+    ["I was painting the house", ["pain"], false],
+    ["chest is fine, pain in leg", ["chest pain"], false],
+    ["pain chest", ["chest pain"], false],
+    ["I fainted yesterday", ["faint*"], true],
+    ["fainting spells", ["faint*"], true],
+    ["fa", ["faint*"], false],
+    ["chest pains at night", ["chest pain*"], true],
+    ["chest painting", ["chest pain"], false],
+    ["I can’t breathe", ["cant breathe"], true],
+    ["साँस फूल रही है", ["सांस फूल*"], true],
+    ["ख़ून आया", ["ख़ून"], true],
+    ["बेहोशी आई", ["बेहोश*"], true],
+    ["हाँ, बेहोश हो गया था", ["बेहोश"], true],
+    ["सी‌ने में दर्द", ["सीने में दर्द"], true],
+    ["Behosh ho gaya", ["behosh"], true],
+    ["", ["chest pain"], false],
+    ["chest pain", [], false]
+  ]
+}

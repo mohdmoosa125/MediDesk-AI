@@ -1,0 +1,10 @@
+# Files executed or parsed inside Linux containers must keep LF line endings, even when the
+# repository is checked out on Windows (CRLF breaks sh scripts and the Caddyfile).
+*.sh text eol=lf
+Caddyfile text eol=lf
+*.yml text eol=lf
+.env.production.example text eol=lf
+*.ps1 text eol=crlf
+*.py text eol=lf
+egress-proxy/squid.conf text eol=lf
+egress-proxy/Dockerfile text eol=lf

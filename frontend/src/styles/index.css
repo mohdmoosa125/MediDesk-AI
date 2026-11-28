@@ -1,0 +1,64 @@
+@import 'tailwindcss';
+
+/* Design tokens. Calm healthcare palette: neutral surfaces, restrained teal accent,
+   status colours that are always paired with text or an icon (never colour alone). */
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, 'Segoe UI', Roboto, sans-serif;
+
+  --color-surface: #f6f8fa;
+  --color-surface-raised: #ffffff;
+  --color-border: #d9e0e7;
+  /* Form-control and patient-button outlines: 3.5:1 on white (WCAG 1.4.11 non-text contrast). */
+  --color-border-strong: #7b8a99;
+  --color-ink: #16212b;
+  --color-ink-muted: #5b6b7a;
+
+  --color-brand-50: #e6f5f6;
+  --color-brand-100: #c2e6e9;
+  --color-brand-600: #0f7c86;
+  --color-brand-700: #0b636b;
+
+  --color-ok-bg: #e7f6ec;
+  --color-ok-fg: #1d6b3a;
+  --color-warn-bg: #fff4e0;
+  --color-warn-fg: #8a5300;
+  --color-danger-bg: #fdeaea;
+  --color-danger-fg: #a12626;
+  --color-info-bg: #e9f0fb;
+  --color-info-fg: #214f93;
+
+  --radius-card: 0.75rem;
+  --shadow-card: 0 1px 2px rgb(22 33 43 / 0.06), 0 1px 3px rgb(22 33 43 / 0.08);
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    @apply bg-surface text-ink antialiased;
+  }
+  :focus-visible {
+    @apply outline-3 outline-offset-2 outline-brand-600;
+  }
+  /* Chromium moves focus into the date/time input's own calendar button, where neither
+     :focus nor :focus-visible match the input: show the same ring via :focus-within (WCAG 2.4.7). */
+  input[type='date']:focus,
+  input[type='date']:focus-within,
+  input[type='time']:focus,
+  input[type='time']:focus-within,
+  input[type='datetime-local']:focus,
+  input[type='datetime-local']:focus-within {
+    @apply outline-3 outline-offset-2 outline-brand-600;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

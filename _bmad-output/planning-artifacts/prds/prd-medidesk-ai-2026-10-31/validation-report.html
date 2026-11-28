@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<!--
+  PRD Validation Report — skeleton template.
+
+  This file is a starter the synthesis pass fills in directly. There is no
+  substitution engine. The LLM:
+    1. Reads {doc_workspace}/review-rubric.md and every review-{slug}.md from
+       additional reviewers.
+    2. Copies this skeleton.
+    3. Replaces the placeholder content (everything between TEMPLATE markers)
+       with the consolidated review, preserving the structure and CSS.
+    4. Writes the result to {doc_workspace}/validation-report.html.
+    5. Writes a markdown twin to {doc_workspace}/validation-report.md.
+
+  Visual rules the LLM must preserve:
+    - The container width, the color tokens, the typography.
+    - One dimension = one collapsible <section class="dimension">.
+    - Verdict pill uses the verdict-* class matching its judgment.
+    - Severity badge uses the sev-* class matching its level.
+    - Each extra reviewer (adversarial, etc.) gets its own collapsible section
+      below the rubric dimensions.
+    - The footer always shows the artifact paths and timestamp.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PRD Validation: MediDesk AI PRD</title>
+<style>
+  :root {
+    --bg: #fafaf9;
+    --surface: #ffffff;
+    --border: #e7e5e4;
+    --text: #1c1917;
+    --muted: #78716c;
+
+    --verdict-strong: #16a34a;
+    --verdict-adequate: #65a30d;
+    --verdict-thin: #d97706;
+    --verdict-broken: #dc2626;
+
+    --sev-low: #64748b;
+    --sev-medium: #ca8a04;
+    --sev-high: #ea580c;
+    --sev-critical: #dc2626;
+
+    --grade-exc: #16a34a;
+    --grade-good: #65a30d;
+    --grade-fair: #d97706;
+    --grade-poor: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 15px;
+  }
+  .container { max-width: 960px; margin: 0 auto; padding: 32px 24px 64px; }
+
+  header.report-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 24px;
+  }
+  .title h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .title .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .grade {
+    padding: 10px 18px;
+    border-radius: 8px;
+    font-weight: 600;
+    color: white;
+    font-size: 15px;
+    white-space: nowrap;
+  }
+  .grade-excellent { background: var(--grade-exc); }
+  .grade-good { background: var(--grade-good); }
+  .grade-fair { background: var(--grade-fair); }
+  .grade-poor { background: var(--grade-poor); }
+
+  .synthesis {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--muted);
+    border-radius: 8px;
+    padding: 18px 22px;
+    margin-bottom: 24px;
+    font-size: 15.5px;
+  }
+  .synthesis p { margin: 0 0 10px; }
+  .synthesis p:last-child { margin-bottom: 0; }
+
+  .dimension-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+    margin-bottom: 24px;
+  }
+  .dim-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .dim-card .dim-name { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .dim-card .dim-verdict { font-size: 14px; font-weight: 600; }
+
+  section.dimension, section.reviewer-section { margin-bottom: 14px; }
+  section.dimension details, section.reviewer-section details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  section summary {
+    padding: 14px 20px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  section summary::-webkit-details-marker { display: none; }
+  section summary::before {
+    content: "▸";
+    display: inline-block;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+  }
+  section details[open] summary::before { transform: rotate(90deg); }
+  section summary h2 {
+    display: inline;
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    flex: 1;
+  }
+  .verdict-pill {
+    font-size: 11px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: white;
+  }
+  .verdict-strong { background: var(--verdict-strong); }
+  .verdict-adequate { background: var(--verdict-adequate); }
+  .verdict-thin { background: var(--verdict-thin); }
+  .verdict-broken { background: var(--verdict-broken); }
+
+  .dim-body { padding: 4px 20px 18px; }
+  .dim-judgment { color: var(--text); font-size: 14.5px; }
+  .dim-judgment p { margin: 0 0 10px; }
+
+  .findings-list { padding: 0 20px 4px; }
+  article.finding {
+    padding: 14px 0;
+    border-top: 1px solid var(--border);
+  }
+  article.finding:first-child { border-top: none; }
+  article.finding header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .badge {
+    font-size: 10.5px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+  }
+  .badge-sev-low { background: rgba(100, 116, 139, 0.12); color: var(--sev-low); }
+  .badge-sev-medium { background: rgba(202, 138, 4, 0.14); color: var(--sev-medium); }
+  .badge-sev-high { background: rgba(234, 88, 12, 0.14); color: var(--sev-high); }
+  .badge-sev-critical { background: rgba(220, 38, 38, 0.14); color: var(--sev-critical); }
+  .finding-title { margin: 0; font-size: 15px; font-weight: 500; flex: 1; min-width: 200px; }
+  .finding-location { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; color: var(--muted); }
+  .finding-note, .finding-fix { margin-top: 6px; font-size: 14px; }
+  .finding-fix strong { color: var(--muted); font-weight: 500; }
+
+  .reviewer-source {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+
+  .mechanical {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px 20px;
+    margin-top: 24px;
+    font-size: 14px;
+  }
+  .mechanical h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .mechanical ul { margin: 0; padding-left: 20px; }
+  .mechanical li { margin-bottom: 4px; color: var(--text); }
+
+  footer.report-footer {
+    margin-top: 40px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  footer .meta { display: flex; gap: 24px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <div class="title">
+        <h1>MediDesk AI PRD — Validation Report</h1>
+        <div class="subtitle">_bmad-output/planning-artifacts/prds/prd-medidesk-ai-2026-10-31/prd.md (validated revision 2; fixes applied as revision 3, status draft)</div>
+      </div>
+      <div class="grade grade-poor">Poor (rev 2)</div>
+    </header>
+
+    <div class="synthesis">
+      <p>Revision 2 is a substantive, honest PRD: a sharp thesis, sourced regulatory content, mostly testable consequences, real counter-metrics, stop criteria and an owned Open Questions table, with clean IDs. Three things put the pilot and story creation at risk: no classification of which [Planned] items block the shadow pilot; load-bearing requirements that contradicted each other or the code (Encounter Status table, Two-Step Sign-In scope for report approvers, a per-Department "leave Demo Mode" gate); and build labels that had drifted from the verified build in both directions.</p>
+      <p>The extra reviewers made the picture worse: several FRs still described behaviour the 2026-11-18 fix round removed (per-username lockout, presence = "signed in", correction handling only after approval, MFA only for admins and approvers, hosted-AI gate only at enable time), the go-live gate ignored the hazard log, and the PRD over-claimed ("approved route", "not triage", prompt injection "no effect"). The research reviewer flagged missing re-check dates and a few misstatements. Revision 3 applies the clear, low-risk fixes; status stays draft because human decisions (Open Questions 19–29) and Clinical Safety Officer acceptance of the hazard log remain.</p>
+    </div>
+
+    <div class="dimension-summary">
+      <div class="dim-card"><div class="dim-name">Decision-readiness</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Substance over theater</div><div class="dim-verdict" style="color: var(--verdict-strong)">strong</div></div>
+      <div class="dim-card"><div class="dim-name">Strategic coherence</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Done-ness clarity</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate (low end)</div></div>
+      <div class="dim-card"><div class="dim-name">Scope honesty</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Downstream usability</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Shape fit</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+    </div>
+
+    <section class="dimension"><details><summary><h2>Decision-readiness</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Decisions are stated as decisions and trade-offs are honest; Open Questions have owners and gates. A decision-maker could not yet say "ready for phase 2": §11.2 listed only external approvals while about 59 consequences were [Planned] with no pilot-blocking split.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">No pilot-blocking classification for [Planned] work</h3><span class="finding-location">§13.1, §0.2, §11.1</span></header><div class="finding-note">Some Planned items guard stop criteria (FR-5 "not me", FR-81 void session, FR-28 kiosk pause, FR-41 re-escalation, FR-1 ALERTS STOPPED).</div><div class="finding-fix"><strong>Fix:</strong> Applied in rev 3 — [Planned — pilot blocker] tag; phase 2 entry requires all of them.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">"Missed alert" and "not acted on" undefined</h3><span class="finding-location">§11.1</span></header><div class="finding-note">No detection mechanism or time bound.</div><div class="finding-fix"><strong>Fix:</strong> Applied — definition from FR-41/FR-42 timestamps; planned "not delivered" counter.</div></article>
+      </div></details></section>
+
+    <section class="dimension"><details><summary><h2>Substance over theater</h2><span class="verdict-pill verdict-strong">strong</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Vision is specific to Indian OPDs; JTBD and UJ protagonists drive requirements; NFRs mostly carry product-specific bounds.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">NFR-1 concurrency is the average, not the peak</h3><span class="finding-location">NFR-1</span></header><div class="finding-note">1,500 a day over 12 hours is about 20 concurrent on average; the morning peak is several times that.</div><div class="finding-fix"><strong>Fix:</strong> Applied — load test sized for the peak once Open Question 7 gives volume.</div></article>
+      </div></details></section>
+
+    <section class="dimension"><details><summary><h2>Strategic coherence</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>The core arc follows the thesis and the counter-metrics are good; v2 additions are less tightly bound to it.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Core value claim never gates the pilot</h3><span class="finding-location">SM-12, §11.1</span></header><div class="finding-note">SM-12 had no target and no phase exit used it.</div><div class="finding-fix"><strong>Fix:</strong> Partly applied — SM-12 in the phase 2 exit; target and phase 3 thresholds are Open Question 25.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Care-Team Messages not tied to the thesis</h3><span class="finding-location">§4.17</span></header><div class="finding-note">The compliance bet was unstated; no positive measure.</div><div class="finding-fix"><strong>Fix:</strong> Applied — bet stated; WhatsApp-use survey under SM-15.</div></article>
+      </div></details></section>
+
+    <section class="dimension"><details><summary><h2>Done-ness clarity</h2><span class="verdict-pill verdict-adequate">adequate (low end)</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Most FRs are exemplary; the weak spots were the state machine, the authentication of approval, the go-live gate and FRs without consequences.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Encounter Status table contradicts FRs and code</h3><span class="finding-location">§4.4, FR-15, FR-38</span></header><div class="finding-note">No Reviewed to Awaiting review; Manual intake unreachable from Intake in progress yet called terminal; five built transitions missing.</div><div class="finding-fix"><strong>Fix:</strong> Applied — regenerated from the built transition set.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Two-Step Sign-In does not cover report approvers</h3><span class="finding-location">FR-67, NFR-8, §11.2 #9</span></header><div class="finding-note">Any Clinician approves reports; the requirement covered only admins and Clinician Approvers.</div><div class="finding-fix"><strong>Fix:</strong> Applied — all Clinicians (matches the code).</div></article>
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">FR-88 cannot be built as written</h3><span class="finding-location">FR-88</span></header><div class="finding-note">Demo Mode is environment-wide; the roster and safety-case sign-off had no data.</div><div class="finding-fix"><strong>Fix:</strong> Applied — per-Department live switch with recorded roster and CSO acceptance.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Quality gate pass criterion undefined</h3><span class="finding-location">FR-33, FR-75</span></header><div class="finding-note">Which checks are safety-critical was not stated.</div><div class="finding-fix"><strong>Fix:</strong> Applied — safety-critical set defined [ASSUMPTION].</div></article>
+      </div></details></section>
+
+    <section class="dimension"><details><summary><h2>Scope honesty</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Non-Goals do real work and assumptions are indexed. The bigger gap ran the other way: the code had moved past the PRD.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Built safety and security behaviour missing from the PRD</h3><span class="finding-location">CLAUDE.md §5 fix round</span></header><div class="finding-note">Four-eyes, content_checked, answers_changed, staff-assisted idle expiry, no self role change, least-privilege DB, egress, extended production refusals.</div><div class="finding-fix"><strong>Fix:</strong> Applied — written into FRs; FR-89 and FR-90 added.</div></article>
+      </div></details></section>
+
+    <section class="dimension"><details><summary><h2>Downstream usability</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Strong glossary and clean IDs; UJs narrated planned behaviour as built; some load-bearing terms were undefined.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">UJs narrate planned behaviour as built</h3><span class="finding-location">UJ-1, UJ-5, UJ-6, UJ-8</span></header><div class="finding-note">Masked name, translation attestation, publish block, kiosk location, alert sound.</div><div class="finding-fix"><strong>Fix:</strong> Applied — planned steps labelled.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Terms undefined or conflicting</h3><span class="finding-location">§3</span></header><div class="finding-note">Step-Up "immediately" vs 10 minutes; Clinician Approver scope; safety case; roster; report states.</div><div class="finding-fix"><strong>Fix:</strong> Applied — glossary entries added or corrected.</div></article>
+      </div></details></section>
+
+    <section class="dimension"><details><summary><h2>Shape fit</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Right shape for a multi-stakeholder, regulated-adjacent, chain-top brownfield product; the build-status mechanism is right, its accuracy was the problem.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Build-status labels drifted from the verified build</h3><span class="finding-location">§0.2, FR-1, FR-57, FR-67, FR-76, FR-77, §7.1, §13.3</span></header><div class="finding-note">Under- and over-claims in both directions; stale test counts.</div><div class="finding-fix"><strong>Fix:</strong> Applied — re-derived from CLAUDE.md after the fix round.</div></article>
+      </div></details></section>
+
+    <section class="reviewer-section"><details><summary><h2>Build-state review</h2><span class="reviewer-source">review-build-state.md</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Revision 2 lagged the 2026-11-18 fix round and deployment hardening: 26 stale labels, 27 built behaviours without a requirement, 18 contradictions with the sources; no [Built] label over-claimed.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Lockout, unlock, Alert Station, presence, MFA scope, answer changes, AI per-run gate, production refusals, audio retention</h3><span class="finding-location">FR-1, FR-41, FR-67, FR-38, FR-74, FR-50, FR-57</span></header><div class="finding-note">Built controls absent or misdescribed.</div><div class="finding-fix"><strong>Fix:</strong> Applied in rev 3.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Least-privilege DB logins, egress allow-list, WebAuthn</h3><span class="finding-location">new FRs</span></header><div class="finding-note">No requirement existed.</div><div class="finding-fix"><strong>Fix:</strong> Applied — FR-89, FR-90, FR-91.</div></article>
+      </div></details></section>
+
+    <section class="reviewer-section"><details><summary><h2>Adversarial safety and security review</h2><span class="reviewer-source">review-adversarial-safety.md</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>"PRD revision 2 is not fit to be the rebuild baseline or the pilot gate. It is now behind the project's own safety file." 8 critical, 13 high, 24 medium, 9 low; 9 need a human decision.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-critical">critical</span><h3 class="finding-title">Go-live gate ignores the hazard log</h3><span class="finding-location">§11.1, §11.2, FR-88</span></header><div class="finding-note">A Department could go live with H-02 and H-03 at residual 15.</div><div class="finding-fix"><strong>Fix:</strong> Applied — §11.2 item 14.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-critical">critical</span><h3 class="finding-title">FR-1 specified the D-3 lockout vulnerability</h3><span class="finding-location">FR-1</span></header><div class="finding-note">Patient Wi-Fi could lock out responders and approvers.</div><div class="finding-fix"><strong>Fix:</strong> Applied — per-device model; staff-route network restriction [Planned].</div></article>
+        <article class="finding"><header><span class="badge badge-sev-critical">critical</span><h3 class="finding-title">Stale draft approvable after a correction</h3><span class="finding-location">FR-38, FR-81</span></header><div class="finding-note">The D-2 and D-12 fixes were not required.</div><div class="finding-fix"><strong>Fix:</strong> Applied.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-critical">critical</span><h3 class="finding-title">Shadow-phase AI evidence can be bypassed</h3><span class="finding-location">§11.1, SM-2, FR-74</span></header><div class="finding-note">Basic Drafts make SM-2 trivially zero. HUMAN DECISION.</div><div class="finding-fix"><strong>Fix:</strong> Open — Open Question 21.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Over-claims</h3><span class="finding-location">FR-74, §4.10, §12, FR-32, FR-54</span></header><div class="finding-note">"Approved route", "not triage", prompt injection "no effect", "Voice — patient confirmed".</div><div class="finding-fix"><strong>Fix:</strong> First three reworded; the voice label is Open Question 20.</div></article>
+      </div></details></section>
+
+    <section class="reviewer-section"><details><summary><h2>Research alignment review</h2><span class="reviewer-source">review-research-alignment.md</span></summary>
+      <div class="dim-body"><div class="dim-judgment"><p>Load-bearing research facts mostly right; needed re-check dates, a few corrections, citation fixes and missing caveats. 0 critical, 4 high, 16 medium, 14 low.</p></div></div>
+      <div class="findings-list">
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">No re-check dates for stale facts</h3><span class="finding-location">§0.1</span></header><div class="finding-note">CERT-In, DPDP, STT accuracy and certificate lifetimes were already overdue.</div><div class="finding-fix"><strong>Fix:</strong> Applied — re-check register.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">FR-74 bans the profile type it recommends</h3><span class="finding-location">FR-74</span></header><div class="finding-note">The India profile is itself cross-region; only global.* is banned.</div><div class="finding-fix"><strong>Fix:</strong> Applied.</div></article>
+        <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Sarvam without caveats; speech test inconsistent</h3><span class="finding-location">§6, OQ13, FR-60, SM-13</span></header><div class="finding-note">Retention, training terms, 39% clinical WER; language sets differed; no silence clips.</div><div class="finding-fix"><strong>Fix:</strong> Applied.</div></article>
+      </div></details></section>
+
+    <div class="mechanical">
+      <h3>Mechanical notes</h3>
+      <ul>
+        <li>FR-1 to FR-91 contiguous and unique; FR-89 to FR-91 placed in a new §4.23 to keep document order monotonic. Open Questions now 1 to 29.</li>
+        <li>File references corrected: review-*-rev1.md, docs/clinical-safety.md.</li>
+        <li>Assumptions Index re-synced; sourced figures (72 h audio, about 200 clips, 2 h vendor notice) moved to research-derived defaults.</li>
+        <li>Left as is: NFR order within §5 sections, SM-12 position, Realizes lines for §4.13 to §4.23.</li>
+        <li>Source-document inconsistencies (CLAUDE.md, clinical-safety S-08, threat-model §11 and §12) reported but not edited — outside the PRD folder.</li>
+      </ul>
+    </div>
+
+    <footer class="report-footer">
+      <div class="meta">
+        <span>Rubric: .claude/skills/bmad-prd/assets/prd-validation-checklist.md</span>
+        <span>Generated: 2026-11-18T06:30+05:30</span>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

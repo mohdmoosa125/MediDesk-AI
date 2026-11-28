@@ -1,0 +1,26 @@
+# Keep the API image small and free of secrets, caches and test data.
+# Only app/, alembic/, alembic.ini, scripts/, pyproject.toml and uv.lock are needed.
+.venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+tests/
+# Secrets / local configuration must never enter an image.
+.env
+.env.*
+**/.env
+**/.env.*
+# Patient data, dumps, logs, generated files
+*.dump
+*.sql
+*.sql.gz
+*.log
+*.pdf
+backups/
+voice-audio/
+Dockerfile
+.dockerignore

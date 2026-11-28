@@ -1,0 +1,440 @@
+# MediDesk AI — production stack for one hospital server (on-premise, hospital LAN).
+#
+# Always run with the project name, this file and the production env file, e.g. from the
+# repository root:
+#   docker compose -p medidesk-prod -f deploy/docker-compose.prod.yml --env-file deploy/.env.production up -d --build
+# (deploy/scripts/compose.ps1 / compose.sh do exactly this.)  See docs/deployment.md.
+#
+# Services: db (PostgreSQL, never published), migrate (one-shot: database migrations as the
+# schema owner, then exits), api (FastAPI, data-only database login), web (Caddy: TLS + static
+# app + /api proxy, the only thing published on the LAN), backup (nightly pg_dump + weekly base
+# backup; the db archives WAL continuously), backup-init (one-shot folder setup),
+# stt (optional speech-to-text, profile "stt", not started by default),
+# egress-proxy (optional allow-list HTTPS proxy, profile "egress", not started by default).
+#
+# Outbound internet: only "web" (Caddy) has a route out (the "public" network, needed for the
+# published ports and for ACME certificates). The API, database, backups and stt sit on
+# internal networks only, so by default the API cannot reach the internet or the LAN. A hosted
+# AI provider or a remote speech-to-text engine is reached ONLY through "egress-proxy", which
+# allows HTTPS to the host names in EGRESS_ALLOWED_HOSTS (COMPOSE_PROFILES=egress in the env
+# file; docs/deployment.md, "Outbound internet").
+
+name: medidesk-prod
+
+x-logging: &logging
+  # Rotated Docker logs. Long-term retention (>= 1 year, in India) is done by
+  # deploy/scripts/archive-logs.* or by shipping to the hospital's log server.
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "10"
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  backup-init:
+    # Prepares the backup folder once per start (owner = the postgres user, uid 999),
+    # so WAL archiving cannot fail on permissions and fill the database disk.
+    image: ${POSTGRES_IMAGE:-postgres:18.6}
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        mkdir -p /backups/dumps/daily /backups/dumps/weekly /backups/base /backups/wal
+        /backups/offsite /backups/status /backups/restore-tmp &&
+        chown -R 999:999 /backups && chmod 0700 /backups &&
+        echo "backup folders ready"
+    volumes:
+      - ${MEDIDESK_BACKUP_DIR:-./backups}:/backups
+    network_mode: none
+    restart: "no"
+    logging: *logging
+
+  db:
+    image: ${POSTGRES_IMAGE:-postgres:18.6}
+    restart: unless-stopped
+    depends_on:
+      backup-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in the env file}
+      POSTGRES_DB: postgres
+      # Two logins (deploy/scripts/container/db-roles.sh): the schema owner (migrations and
+      # restores only) and the runtime login of the API (data-only rights). The passwords are
+      # used once, when the data volume is first created (deploy/postgres-init/); later changes
+      # go through deploy/scripts/rotate-secret.* / upgrade-db-roles.*.
+      MEDIDESK_DB_NAME: ${POSTGRES_DB_NAME:-medidesk}
+      MEDIDESK_DB_USER: ${POSTGRES_APP_USER:-medidesk}
+      MEDIDESK_DB_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in the env file}
+      MEDIDESK_DB_OWNER: ${POSTGRES_OWNER_USER:-medidesk_owner}
+      MEDIDESK_DB_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set POSTGRES_OWNER_PASSWORD in the env file (existing installs - run deploy/scripts/upgrade-db-roles)}
+      TZ: ${TZ:-Asia/Kolkata}
+    command:
+      - postgres
+      # Point-in-time recovery: every completed WAL segment is gzipped into /backups/wal;
+      # a segment is forced at least every 5 minutes (recovery point objective ~5 min).
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=300
+      - -c
+      - archive_command=test ! -f /backups/wal/%f.gz && gzip -c %p > /backups/wal/%f.gz.tmp && mv /backups/wal/%f.gz.tmp /backups/wal/%f.gz
+      # Sized for the 2 GB memory limit below.
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      # Keep patient data out of server logs: no DETAIL lines (they can quote row values)
+      # and never log the failing statement text.
+      - -c
+      - log_error_verbosity=terse
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ${MEDIDESK_BACKUP_DIR:-./backups}:/backups
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+      # db-roles.sh (logins, ownership, grants) for the init hook and the operator scripts.
+      - ./scripts/container:/opt/medidesk:ro
+    shm_size: 256mb
+    networks:
+      - backend
+    # Never published: no "ports:" on purpose.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d $${MEDIDESK_DB_NAME} -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2g
+    logging: *logging
+
+  migrate:
+    # One-shot: "alembic upgrade head" as the schema owner, then exits 0. The ONLY container
+    # that gets the schema owner login; "api" starts after it has finished successfully and
+    # never receives the owner password. Runs again on every "compose up -d" (nothing to do
+    # when the schema is current); on its own: "compose.ps1 run --rm migrate".
+    image: ${MEDIDESK_API_IMAGE:-medidesk-api}:${MEDIDESK_VERSION:-local}
+    # Same image as "api", which builds it (compose builds before it starts anything).
+    pull_policy: never
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    command: ["migrate"]
+    environment:
+      # Only the database URL is read here (alembic/env.py takes it straight from the
+      # environment); the server's secrets are deliberately not given to this container.
+      APP_ENV: production
+      DEMO_MODE: "false"
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_OWNER_USER:-medidesk_owner}:${POSTGRES_OWNER_PASSWORD:?set POSTGRES_OWNER_PASSWORD in the env file (existing installs - run deploy/scripts/upgrade-db-roles)}@db:5432/${POSTGRES_DB_NAME:-medidesk}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_OWNER_USER:-medidesk_owner}:${POSTGRES_OWNER_PASSWORD:?set POSTGRES_OWNER_PASSWORD}@db:5432/${POSTGRES_DB_NAME:-medidesk}
+      TZ: ${TZ:-Asia/Kolkata}
+    networks:
+      - backend
+    logging: *logging
+
+  api:
+    image: ${MEDIDESK_API_IMAGE:-medidesk-api}:${MEDIDESK_VERSION:-local}
+    build:
+      context: ../backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    environment:
+      APP_ENV: production
+      APP_NAME: ${APP_NAME:-MediDesk AI}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DEMO_MODE: "false"
+      # Demo quick sign-in is a demo-only feature; keep it off explicitly in production.
+      DEMO_QUICK_ACCESS: "false"
+      COOKIE_SECURE: "true"
+      # Runtime login: data-only rights (cannot alter tables, disable the audit trigger or
+      # write the schema version table). No MIGRATION_DATABASE_URL here: the "migrate" service
+      # applies migrations, so this container never holds the schema owner password.
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_APP_USER:-medidesk}:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}@db:5432/${POSTGRES_DB_NAME:-medidesk}
+      RUN_MIGRATIONS: "false"
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in the env file}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set MFA_ENCRYPTION_KEY in the env file}
+      MFA_ENCRYPTION_KEY_PREVIOUS: ${MFA_ENCRYPTION_KEY_PREVIOUS:-}
+      MFA_ISSUER: ${MFA_ISSUER:-MediDesk AI}
+      APPROVAL_MFA_MINUTES: ${APPROVAL_MFA_MINUTES:-10}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS (the https address staff use)}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL (the https address patient phones open)}
+      # Security keys / passkeys: empty = derived from PUBLIC_BASE_URL (must be https + a real domain).
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      WEBAUTHN_ORIGINS: ${WEBAUTHN_ORIGINS:-}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-MediDesk AI}
+      SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-30}
+      SESSION_ABSOLUTE_HOURS: ${SESSION_ABSOLUTE_HOURS:-8}
+      APPROVAL_REAUTH_MINUTES: ${APPROVAL_REAUTH_MINUTES:-120}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}
+      INTAKE_CODE_TTL_MINUTES: ${INTAKE_CODE_TTL_MINUTES:-120}
+      PHONE_IDLE_MINUTES: ${PHONE_IDLE_MINUTES:-10}
+      MAX_IDENTITY_ATTEMPTS: ${MAX_IDENTITY_ATTEMPTS:-5}
+      INTAKE_START_MAX_FAILURES: ${INTAKE_START_MAX_FAILURES:-20}
+      INTAKE_START_WINDOW_MINUTES: ${INTAKE_START_WINDOW_MINUTES:-10}
+      AI_PROVIDER: ${AI_PROVIDER:-disabled}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      # Amazon Bedrock region for AI_PROVIDER=anthropic_bedrock (the API accepts only the India
+      # regions ap-south-1 / ap-south-2); its endpoint bedrock-runtime.<region>.amazonaws.com
+      # must be in EGRESS_ALLOWED_HOSTS.
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-20}
+      AI_ATTEMPTS: ${AI_ATTEMPTS:-2}
+      AI_WORKER_ENABLED: "true"
+      AI_WORKER_POLL_SECONDS: ${AI_WORKER_POLL_SECONDS:-2}
+      STT_PROVIDER: ${STT_PROVIDER:-disabled}
+      STT_BASE_URL: ${STT_BASE_URL:-}
+      STT_API_KEY: ${STT_API_KEY:-}
+      STT_MODEL: ${STT_MODEL:-}
+      STT_TIMEOUT_SECONDS: ${STT_TIMEOUT_SECONDS:-30}
+      VOICE_MAX_SECONDS: ${VOICE_MAX_SECONDS:-30}
+      VOICE_MAX_BYTES: ${VOICE_MAX_BYTES:-4000000}
+      # Folder for retained voice audio (only used when a Facility turns retention on).
+      VOICE_AUDIO_DIR: ${VOICE_AUDIO_DIR:-/var/lib/medidesk/voice-audio}
+      # Hours retained audio is kept before it is deleted (only when retention is on).
+      VOICE_RETAIN_HOURS: ${VOICE_RETAIN_HOURS:-72}
+      # Kiosk AI interview: seconds allowed for one AI follow-up question (then a fixed
+      # question is asked) and seconds the printed sheet waits for the AI draft.
+      INTERVIEW_AI_TIMEOUT_SECONDS: ${INTERVIEW_AI_TIMEOUT_SECONDS:-4}
+      SHEET_AI_WAIT_SECONDS: ${SHEET_AI_WAIT_SECONDS:-25}
+      # Trust X-Forwarded-For only from the edge network (where only Caddy and the API live),
+      # so the intake rate limiter sees real client addresses.
+      FORWARDED_ALLOW_IPS: ${MEDIDESK_EDGE_SUBNET:-172.30.250.0/24}
+      # Outbound HTTPS (hosted AI, remote speech-to-text) goes only through the allow-list
+      # proxy. Without the "egress" profile the proxy does not exist and such calls fail at
+      # once (AI falls back to the Basic Draft). Containers of this stack are reached directly.
+      HTTPS_PROXY: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,::1,db,api,web,stt,egress-proxy
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - voice_audio:/var/lib/medidesk/voice-audio
+    networks:
+      - backend
+      - edge
+      - egress
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1536m
+    logging: *logging
+
+  web:
+    image: ${MEDIDESK_WEB_IMAGE:-medidesk-web}:${MEDIDESK_VERSION:-local}
+    build:
+      context: ../frontend
+      args:
+        CADDY_FLAVOR: ${MEDIDESK_CADDY_FLAVOR:-stock}
+        CADDY_DNS_MODULE: ${MEDIDESK_CADDY_DNS_MODULE:-github.com/caddy-dns/cloudflare}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    ports:
+      - "${MEDIDESK_BIND_ADDRESS:-0.0.0.0}:${MEDIDESK_HTTPS_PORT:-443}:8443"
+      - "${MEDIDESK_BIND_ADDRESS:-0.0.0.0}:${MEDIDESK_HTTP_PORT:-80}:8080"
+    environment:
+      MEDIDESK_SITE_ADDRESSES: ${MEDIDESK_SITE_ADDRESSES:?set MEDIDESK_SITE_ADDRESSES (host names / IPs)}
+      MEDIDESK_DEFAULT_SNI: ${MEDIDESK_DEFAULT_SNI:-localhost}
+      MEDIDESK_TLS_MODE: ${MEDIDESK_TLS_MODE:-internal}
+      MEDIDESK_HTTPS_REDIRECT_PORT: ${MEDIDESK_HTTPS_REDIRECT_PORT:-}
+      MEDIDESK_CA_NAME: ${MEDIDESK_CA_NAME:-MediDesk Hospital Local CA}
+      MEDIDESK_ACME_EMAIL: ${MEDIDESK_ACME_EMAIL:-}
+      MEDIDESK_ACME_DNS_PROVIDER: ${MEDIDESK_ACME_DNS_PROVIDER:-cloudflare}
+      MEDIDESK_ACME_DNS_API_TOKEN: ${MEDIDESK_ACME_DNS_API_TOKEN:-}
+      MEDIDESK_ACME_RESOLVERS: ${MEDIDESK_ACME_RESOLVERS:-1.1.1.1 8.8.8.8}
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/etc/caddy/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      # "public" carries the published ports (and ACME traffic); "edge" reaches the API.
+      # (Internal networks never provide the default gateway, so "public" always does.)
+      - public
+      - edge
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 256m
+    logging: *logging
+
+  backup:
+    image: ${POSTGRES_IMAGE:-postgres:18.6}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      backup-init:
+        condition: service_completed_successfully
+    user: "999:999"
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,uid=999,gid=999,mode=0700
+    entrypoint: ["sh", "/opt/medidesk/backup.sh"]
+    command: ["loop"]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB_NAME:-medidesk}
+      MEDIDESK_DB_USER: ${POSTGRES_APP_USER:-medidesk}
+      MEDIDESK_DB_OWNER: ${POSTGRES_OWNER_USER:-medidesk_owner}
+      BACKUP_TIME: ${BACKUP_TIME:-01:30}
+      BACKUP_KEEP_DAILY: ${BACKUP_KEEP_DAILY:-14}
+      BACKUP_KEEP_WEEKLY: ${BACKUP_KEEP_WEEKLY:-8}
+      BASEBACKUP_WEEKDAY: ${BASEBACKUP_WEEKDAY:-7}
+      BASEBACKUP_KEEP: ${BASEBACKUP_KEEP:-4}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${BACKUP_ENCRYPTION_PASSPHRASE:-}
+      GNUPGHOME: /tmp/gnupg
+      HOME: /tmp
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - ${MEDIDESK_BACKUP_DIR:-./backups}:/backups
+      - ./scripts/container:/opt/medidesk:ro
+    networks:
+      - backend
+    healthcheck:
+      # Healthy while the last successful nightly dump is less than 26 hours old.
+      test: ["CMD", "sh", "/opt/medidesk/backup.sh", "healthcheck"]
+      interval: 5m
+      timeout: 20s
+      retries: 1
+      start_period: 15m
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512m
+    logging: *logging
+
+  stt:
+    # OPTIONAL self-hosted speech-to-text (OpenAI-compatible /v1/audio/transcriptions,
+    # e.g. a faster-whisper server). Not started unless the "stt" profile is on
+    # ("--profile stt", or COMPOSE_PROFILES=stt in the env file). Internal network only: the
+    # API reaches it directly (http://stt:8000, listed in the API's NO_PROXY).
+    # Pin a tested image version (or digest) in STT_IMAGE before use; speech models are
+    # several GB and must be downloaded once (docs/deployment.md, "Speech-to-text").
+    profiles: ["stt"]
+    image: ${STT_IMAGE:-ghcr.io/speaches-ai/speaches:latest-cpu}
+    restart: unless-stopped
+    <<: *hardening
+    volumes:
+      - stt_models:/home/ubuntu/.cache/huggingface/hub
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: "${STT_CPUS:-4}"
+          memory: ${STT_MEMORY:-6g}
+    logging: *logging
+
+  egress-proxy:
+    # OPTIONAL allow-list proxy for the API's outbound HTTPS (hosted AI such as Amazon Bedrock
+    # in Mumbai, a remote speech-to-text engine). Not started unless the "egress" profile is
+    # on (COMPOSE_PROFILES=egress in the env file). Only CONNECT to EGRESS_ALLOWED_HOSTS on
+    # EGRESS_ALLOWED_PORTS; everything else is refused and logged.
+    profiles: ["egress"]
+    image: ${MEDIDESK_EGRESS_PROXY_IMAGE:-medidesk-egress-proxy}:${MEDIDESK_VERSION:-local}
+    build:
+      context: ./egress-proxy
+    restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      EGRESS_ALLOWED_HOSTS: ${EGRESS_ALLOWED_HOSTS:-bedrock-runtime.ap-south-1.amazonaws.com}
+      EGRESS_ALLOWED_PORTS: ${EGRESS_ALLOWED_PORTS:-443}
+      TZ: ${TZ:-Asia/Kolkata}
+    networks:
+      # "egress" (internal) faces the API; "outbound" is its only route out.
+      - egress
+      - outbound
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128m
+    logging: *logging
+
+networks:
+  # Database, API, backups and speech-to-text. No route to the internet or the LAN.
+  backend:
+    internal: true
+  # Caddy <-> API only. Internal: no route to the internet or the LAN. The fixed subnet is
+  # the only range the API trusts X-Forwarded-For from (FORWARDED_ALLOW_IPS).
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${MEDIDESK_EDGE_SUBNET:-172.30.250.0/24}
+  # Caddy's published ports (80/443) and its outbound traffic (ACME certificates only).
+  # Only "web" is attached.
+  public: {}
+  # API <-> egress-proxy. Internal; exists even when the proxy is not running (harmless).
+  egress:
+    internal: true
+  # The egress proxy's route out (profile "egress" only).
+  outbound: {}
+
+volumes:
+  pgdata:
+  voice_audio:
+  caddy_data:
+  caddy_config:
+  stt_models:

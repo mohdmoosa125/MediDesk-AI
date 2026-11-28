@@ -1,0 +1,8 @@
+clip_id,audio_path,language,reference_text,keywords,gender,age_band,literacy_band,accent,environment,speaker_id
+en-exact,audio/tone_2s.wav,en,This is a mock transcript of the recorded answer.,mock transcript|recorded,female,18-39,high,delhi,quiet,syn-01
+hi-exact,audio/tone_2s.wav,hi,यह रिकॉर्ड किए गए उत्तर का नमूना पाठ है।,नमूना,male,40-59,low,bihar,ward,syn-02
+en-drug,audio/tone_3s.wav,en,"I take Dolo 650 twice a day.",Dolo 650|twice,female,60+,low,uttar pradesh,waiting_hall,syn-03
+hien-drug,audio/tone_3s.wav,hi-en,मुझे Pan 40 दी गई थी,Pan 40;पैन 40,male,18-39,medium,mumbai,waiting_hall,syn-04
+silence-wav,audio/silence_2s.wav,en,,,,,,,ward,
+digital-silence,audio/digital_silence.webm,hi,,,,,,,quiet,
+too-short,audio/short.wav,en,Yes,,female,40-59,high,delhi,quiet,syn-01

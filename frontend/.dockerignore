@@ -1,0 +1,14 @@
+# The web image is built from package.json, package-lock.json, index.html, public/, src/ and
+# the TypeScript/Vite config. Local installs and builds are recreated inside the image.
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+.env
+.env.*
+**/.env
+**/.env.*
+*.log
+Dockerfile
+.dockerignore
